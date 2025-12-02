@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Location Generator + Map Search — Dark/Light Mode</title>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+  <style>
+    /* -------------------------
+       THEME VARIABLES
+    ------------------------- */
+    :root{
+      --bg:#f6f7fb;
+      --card:#ffffff;
+      --text:#1b1b1b;
+      --muted:#555;
+      --accent:#2563eb;
+      --border:#d0d0d0;
+      --input-bg:#ffffff;
+    }
+    [data-theme="dark"]{
+      --bg:#0b1220;
+      --card:#0f1a2e;
+      --text:#e6eef9;
+      --muted:#9db1d7;
+      --accent:#4fa3ff;
+      --border:#1f2a40;
+      --input-bg:#1a2438;
+    }
+
+    body{
+      font-family:Inter,Arial;
+      margin:0;
+      background:var(--bg);
+      color:var(--text);
+    }
+
+    .wrap{max-width:980px;margin:30px auto;padding:18px}
+
+    header{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+    h1{margin:0;font-size:22px}
+
+    button{
+      background:var(--accent);
+      color:#fff;
+      border:0;
+      padding:8px 12px;
+      border-radius:8px;
+      cursor:pointer;
+      font-weight:600;
+    }
+
+    .card{
+      background:var(--card);
+      padding:16px;
+      border-radius:12px;
+      border:1px solid var(--border);
+      margin-top:16px;
+    }
+
+    table{
+      width:100%;
+      border-collapse:collapse;
+      margin-top:10px;
+      font-size:14px;
+    }
+    th,td{
+      border-bottom:1px solid var(--border);
+      padding:8px;
+    }
+    th{color:var(--muted)}
+
+    /* Search bar */
+    #searchBar{
+      width:100%;
+      padding:10px;
+      border-radius:8px;
+      border:1px solid var(--border);
+      background:var(--input-bg);
+      color:var(--text);
+      margin-bottom:10px;
+      font-size:16px;
+    }
+
+    #zoomSelect{
+      padding:6px;
+      border-radius:6px;
+      background:var(--input-bg);
+      color:var(--text);
+      border:1px solid var(--border);
+    }
+
+    iframe{
+      width:100%;
+      height:320px;
+      border:0;
+      border-radius:12px;
+    }
+
+    /* -------------------------
+       DARK/LIGHT TOGGLE SWITCH
+    ------------------------- */
+    .toggle-container{
+      display:flex;
+      gap:10px;
+      align-items:center;
+    }
+    .switch{
+      width:44px;height:24px;
+      background:#ccc;
+      border-radius:20px;
+      position:relative;
+      cursor:pointer;
+      transition:.2s;
+    }
+    .knob{
+      width:18px;height:18px;
+      background:#fff;
+      border-radius:50%;
+      position:absolute;
+      top:3px; left:3px;
+      transition:.2s;
+    }
+    [data-theme="dark"] .switch{
+      background:#345;
+    }
+    [data-theme="dark"] .knob{
+      left:23px;
+    }
+  </style>
+</head>
+
+<body>
+<div class="wrap" id="app">
+
+  <!-- HEADER -->
+  <header>
+    <h1>Location Generator + Map Search</h1>
+
+    <div class="toggle-container">
+      <span id="themeLabel" style="color:var(--muted)">Light</span>
+      <div id="themeSwitch" class="switch"><div class="knob"></div></div>
+    </div>
+  </header>
+
+  <!-- SEARCH BAR -->
+  <input id="searchBar" type="text" placeholder="Search location…">
+
+  <!-- ZOOM -->
+  <label class="muted">Zoom:
+    <select id="zoomSelect">
+      <option value="8">8</option>
+      <option value="10" selected>10</option>
+      <option value="12">12</option>
+      <option value="14">14</option>
+      <option value="16">16</option>
+    </select>
+  </label>
+
+  <!-- MAP -->
+  <iframe id="mapFrame" loading="lazy"></iframe>
+
+  <!-- CARD -->
+  <section class="card">
+    <label>Generated Coordinates</label>
+    <div id="genLatLng" style="font-size:17px;font-weight:700">—</div>
+    <div class="muted" id="genTime">—</div>
+    <br>
+
+    <button id="refreshBtn">Refresh (Generate)</button>
+    <button id="saveRow">Save</button>
+    <button id="clearHistory">Clear</button>
+    <button id="exportPDF">Export PDF</button>
+
+    <h3>History</h3>
+    <table id="historyTable">
+      <thead>
+        <tr><th>#</th><th>Type</th><th>Lat</th><th>Lng</th><th>Time</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+</div>
+
+<script>
+/* -------------------------
+   STATE & HELPERS
+------------------------- */
+const state = { generated:null, history:[] };
+
+const genLatLng = document.getElementById('genLatLng');
+const genTime = document.getElementById('genTime');
+const historyBody = document.querySelector('#historyTable tbody');
+const searchBar = document.getElementById('searchBar');
+const mapFrame = document.getElementById('mapFrame');
+const zoomSelect = document.getElementById('zoomSelect');
+
+function nowIso(){ return new Date().toISOString(); }
+function formatLocal(x){ return new Date(x).toLocaleString(); }
+
+/* -------------------------
+   HISTORY STORAGE
+------------------------- */
+function loadHistory(){
+  state.history = JSON.parse(localStorage.getItem('loc_hist') || '[]');
+  renderHistory();
+}
+function saveHistory(){
+  localStorage.setItem('loc_hist', JSON.stringify(state.history));
+}
+function renderHistory(){
+  historyBody.innerHTML = "";
+  [...state.history].reverse().forEach((r,i)=>{
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${i+1}</td>
+      <td>${r.type}</td>
+      <td>${r.lat.toFixed(6)}</td>
+      <td>${r.lng.toFixed(6)}</td>
+      <td>${formatLocal(r.time)}</td>`;
+    historyBody.appendChild(tr);
+  });
+}
+function pushHistory(type,lat,lng){
+  state.history.push({type,lat,lng,time:nowIso()});
+  saveHistory();
+  renderHistory();
+}
+
+/* -------------------------
+   MAP UPDATING WITH DARK/LIGHT MODE
+------------------------- */
+function mapDarkParam(){
+  return document.documentElement.getAttribute("data-theme")==="dark"
+    ? "&t=k"     // Google Maps dark mode trick
+    : "";
+}
+
+function updateMap(lat,lng){
+  const zoom = zoomSelect.value;
+  const q = `${lat},${lng}`;
+  mapFrame.src =
+    `https://www.google.com/maps?q=${q}&z=${zoom}&output=embed${mapDarkParam()}`;
+  searchBar.value = q;
+}
+
+/* Search bar manual entry */
+searchBar.addEventListener("change", ()=>{
+  const txt = searchBar.value.trim();
+  if(txt.length>0){
+    mapFrame.src =
+      `https://www.google.com/maps?q=${encodeURIComponent(txt)}&z=${zoomSelect.value}&output=embed${mapDarkParam()}`;
+  }
+});
+
+/* Zoom change */
+zoomSelect.addEventListener("change", ()=>{
+  if(state.generated){ updateMap(state.generated.lat, state.generated.lng); }
+});
+
+/* -------------------------
+   GENERATION
+------------------------- */
+function generate(){
+  const lat = -90 + Math.random()*180;
+  const lng = -180 + Math.random()*360;
+
+  state.generated = {lat,lng,time:nowIso()};
+  genLatLng.innerText = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+  genTime.innerText = formatLocal(state.generated.time);
+
+  updateMap(lat,lng);
+}
+
+/* Buttons */
+document.getElementById("refreshBtn").onclick = ()=>{
+  generate();
+  pushHistory("generated", state.generated.lat, state.generated.lng);
+};
+
+document.getElementById("saveRow").onclick = ()=>{
+  if(state.generated){
+    pushHistory("generated", state.generated.lat, state.generated.lng);
+    alert("Saved");
+  }
+};
+
+document.getElementById("clearHistory").onclick = ()=>{
+  if(confirm("Clear?")){
+    state.history = [];
+    saveHistory();
+    renderHistory();
+  }
+};
+
+document.getElementById("exportPDF").onclick = ()=>{
+  if(state.history.length===0){ alert("No history"); return }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  doc.text("Location History", 20,20);
+  let y=40;
+  state.history.forEach((r,i)=>{
+    doc.text(`${i+1}. ${r.type} — ${r.lat.toFixed(6)}, ${r.lng.toFixed(6)} — ${formatLocal(r.time)}`, 20,y);
+    y+=12;
+  });
+  doc.save("location-history.pdf");
+};
+
+/* -------------------------
+   DARK / LIGHT MODE
+------------------------- */
+const root = document.documentElement;
+const themeSwitch = document.getElementById("themeSwitch");
+const themeLabel = document.getElementById("themeLabel");
+
+function applyTheme(t){
+  if(t==="dark"){
+    root.setAttribute("data-theme","dark");
+    themeLabel.textContent = "Dark";
+  } else {
+    root.removeAttribute("data-theme");
+    themeLabel.textContent = "Light";
+  }
+  localStorage.setItem("theme", t);
+
+  /* update map immediately */
+  if(state.generated){
+    updateMap(state.generated.lat, state.generated.lng);
+  }
+}
+
+themeSwitch.addEventListener("click", ()=>{
+  const newTheme = root.getAttribute("data-theme")==="dark" ? "light" : "dark";
+  applyTheme(newTheme);
+});
+
+/* Load saved theme */
+applyTheme(localStorage.getItem("theme") || "light");
+
+/* Init */
+loadHistory();
+</script>
+
+</body>
+  </html>
+  
